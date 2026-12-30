@@ -286,6 +286,7 @@ JSON.parse(localStorage.getItem('dsh-task-decision:opened:<sessionId>') || '[]')
 | 0.8.6 | 自动打开改按 key 持久化（修"该弹不弹"） |
 | 0.8.7 | 只解析本轮节点；选过即视为处理过；提示词加硬规则 |
 | 0.8.8 | 每轮只登记一次 + handled 短路（修旧拍板写回） |
+| 0.8.9 | 会话隔离加固（gateKey 混 sessionId、切会话 60ms 守卫、sid 校验）；待办工具卡黄色；pendingCount 统一 |
 
 ---
 

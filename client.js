@@ -398,6 +398,9 @@ window.__ModuleLoader__.load({
      *   'queued' —— 上一轮还没提交/取消，新一轮先排队（不覆盖，避免未选的拍板被掩盖）。
      */
     function setGate(sessionId, gate) {
+      // ⭐【0.8.9】sessionId 必须是有效字符串：缺失时多个会话会共用同一个 key（undefined），
+      //   表现为 “A 会话的拍板跑到 B 会话里”。宁可丢弃也不写错分区。
+      if (typeof sessionId !== 'string' || !sessionId) return 'same';
       const key = JSON.stringify(gate);
       const prev = gates.get(sessionId);
       if (prev && prev.key === key) return 'same';
@@ -419,6 +422,7 @@ window.__ModuleLoader__.load({
         return 'queued';
       }
       gates.set(sessionId, {
+        sid: sessionId,
         gate,
         key,
         at: Date.now(),
@@ -437,6 +441,7 @@ window.__ModuleLoader__.load({
       if (!row || !row.incoming) return false;
       const next = row.incoming;
       gates.set(sessionId, {
+        sid: sessionId,
         gate: next,
         key: JSON.stringify(next),
         at: Date.now(),
@@ -447,6 +452,18 @@ window.__ModuleLoader__.load({
       });
       emit();
       return true;
+    }
+
+    /**
+     * ⭐【0.8.9】统一的「待办数」，页头按钮与工具卡片共用：
+     *   主轮未处理 → 主轮题数；主轮已处理 → 排队的新一轮题数。
+     *   row 的 sid 与传入 sessionId 不一致时返回 0（防会话串数据）。
+     */
+    function pendingCount(row, sessionId) {
+      if (!row || (row.sid !== undefined && row.sid !== sessionId)) return 0;
+      const qn = (g) => (g && Array.isArray(g.questions) ? g.questions.length : 0);
+      const mainOpen = row.gate && row.submittedKey !== row.key && row.cancelledKey !== row.key;
+      return mainOpen ? qn(row.gate) : qn(row.incoming);
     }
 
     /**
@@ -538,8 +555,17 @@ window.__ModuleLoader__.load({
       //   因为探针可能在这一轮跑完之后才挂载，armed 永远没有机会置位 → 该弹的不弹）。
       const timerRef = useRef(null);
       const [parseTick, setParseTick] = useState(0);
+      // ⭐【0.8.9】记住上一次解析的 sessionId：刚切会话那一帧 props.sessionId 已是新的，
+      //   而 useChat 的 nodes 可能还是旧会话的，直接解析会把 A 的 gate 写进 B。
+      const lastSidRef = useRef(sessionId);
 
       useEffect(() => {
+        if (lastSidRef.current !== sessionId) {
+          lastSidRef.current = sessionId;
+          if (timerRef.current) clearTimeout(timerRef.current);
+          timerRef.current = setTimeout(() => setParseTick((n) => n + 1), 60);
+          return undefined;
+        }
         if (running) { retryRef.current = 0; return undefined; }   // 流式输出中不解析
         if (!nodes || !nodes.length) return undefined;
         // ⭐【0.8.7】只看本轮（最后一轮用户消息之后），否则本轮没调工具时会回退到上一轮的 gate
@@ -784,7 +810,9 @@ window.__ModuleLoader__.load({
       const [invalid, setInvalid] = useState(false);      // 点过提交但还有题没选
       const [summaryOpen, setSummaryOpen] = useState(false);
       const [overallOpen, setOverallOpen] = useState(false);
-      const gateKey = row ? row.key : '';
+      // ⭐【0.8.9】gateKey 混入 sessionId：两个会话的拍板内容相同时，切换会话也必须重置
+      //   本地的 picked/notes 等状态，否则 A 会话的选择会“串”到 B 会话的面板上。
+      const gateKey = (sessionId || '') + '\u0000' + (row ? row.key : '');
 
       // 新的一轮结果进来：清空上一轮的选择（备注也跟着清，避免串题）
       useEffect(() => {
@@ -1577,6 +1605,13 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------------------
     function GateToolView(props) {
       const { t, open, sessionId, block } = props;
+      // ⭐【0.8.9】工具卡片也订阅 store：有待办时整张卡变黄色（与页头「拍板」按钮一致）
+      const row = useSyncExternalStore(
+        subscribe,
+        () => gates.get(sessionId) || null,
+        () => gates.get(sessionId) || null,
+      );
+      const pending = pendingCount(row, sessionId);
       // ⭐【0.7.4】工具卡是另一条可靠的兜底通道：
       //   只要聊天流里出现了 gate_ask 卡片，就说明这一轮确实有拍板项；
       //   此时直接从卡片携带的 block 里解析并写入 store，
@@ -1591,7 +1626,7 @@ window.__ModuleLoader__.load({
           if (changed !== 'same') { /* store 已更新，打开交给页头按钮或自动探针 */ }
         } catch (e) { /* 解析失败不影响卡片显示 */ }
       }, [block, sessionId]);
-      return h('div', { className: 'wg-tv' },
+      return h('div', { className: 'wg-tv', 'data-pending': pending > 0 ? 'true' : 'false' },
         h('span', { className: 'wg-tv-ico' }, '\uD83D\uDCCB'),
         h('span', { className: 'wg-tv-text' }, t.toolview),
         h('button', { className: 'wg-tv-btn', onClick: () => { if (typeof open === 'function') open(); } }, t.open));
@@ -1608,9 +1643,7 @@ window.__ModuleLoader__.load({
         () => gates.get(sessionId) || null,
         () => gates.get(sessionId) || null,
       );
-      const pending = row && row.submittedKey !== row.key && row.cancelledKey !== row.key && row.gate
-        ? (Array.isArray(row.gate.questions) ? row.gate.questions.length : 0)
-        : 0;
+      const pending = pendingCount(row, sessionId);
       const submitted = !!(row && row.submittedKey && row.submittedKey === row.key);
       return h('button', {
         className: 'wg-launch',
@@ -1841,7 +1874,15 @@ window.__ModuleLoader__.load({
 
 .wg-tv{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;font-size:12px;
   border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);
-  transition:background-color 140ms ease-out}
+  color:var(--dsw-alias-label-primary);
+  transition:background-color 140ms ease-out,border-color 140ms ease-out,color 140ms ease-out}
+/* ⭐【0.8.9】有待办（未提交/未取消）时整张卡变黄，与页头「拍板」按钮一致 */
+.wg-tv[data-pending="true"]{border-color:var(--dsw-alias-state-warn-primary);
+  background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 8%,var(--dsw-alias-bg-layer-1))}
+.wg-tv[data-pending="true"] .wg-tv-text,
+.wg-tv[data-pending="true"] .wg-tv-ico{color:var(--dsw-alias-state-warn-primary)}
+.wg-tv[data-pending="true"] .wg-tv-btn{border-color:var(--dsw-alias-state-warn-primary);
+  color:var(--dsw-alias-state-warn-primary)}
 .wg-tv:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .wg-tv-ico{font-size:13px}
 .wg-tv-text{flex:1;min-width:0;color:var(--dsw-alias-label-primary)}
@@ -2165,7 +2206,7 @@ window.__ModuleLoader__.load({
 
     // 【调试出口】只读，供本地测试校验解析与回传格式
     try {
-      window.__GATE_DEBUG__ = { extractGate, parseToolGate, normalizeGate, buildReturn, buildPromptContent, fmtBytes, setGate, applyIncoming, getGate, markSubmitted, cancelGate, sendToSession, makeT, gates, isHandled, addHandled, isOpened, markOpened, lastTurnNodes, markTouched };
+      window.__GATE_DEBUG__ = { extractGate, parseToolGate, normalizeGate, buildReturn, buildPromptContent, fmtBytes, setGate, applyIncoming, getGate, markSubmitted, cancelGate, sendToSession, makeT, gates, isHandled, addHandled, isOpened, markOpened, lastTurnNodes, markTouched, pendingCount };
     } catch (e) { /* 没有 window 也不影响插件 */ }
 
     return { inject, apply };
