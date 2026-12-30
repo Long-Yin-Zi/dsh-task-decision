@@ -243,16 +243,36 @@ window.__ModuleLoader__.load({
     }
 
     /** 递归找节点里的 gate_ask 调用（兼容 tool-result / tool / 嵌套 block 等形状） */
+    /**
+     * 递归找节点里的 gate_ask 调用（兼容 tool-result / tool-call / Map / 嵌套 block 等形状）
+     * ⭐【0.9.0】适配 DSH 0.4.x：tool-call 节点的 name/argsRaw 在 node.data.root 里，
+     *   data.calls 是 Map。
+     */
     function findGateInNode(node, depth) {
-      if (!node || typeof node !== 'object' || depth > 4) return null;
+      if (!node || typeof node !== 'object' || depth > 5) return null;
+      // Map（如 0.4.x 的 data.calls）→ 遍历 value
+      if (typeof node.get === 'function' && typeof node.values === 'function' && !Array.isArray(node)) {
+        try {
+          for (const v of node.values()) {
+            const r = findGateInNode(v, depth + 1);
+            if (r) return r;
+          }
+        } catch (e) { /* ignore */ }
+        return null;
+      }
+      const root = node.root && typeof node.root === 'object' ? node.root : null;
       const name = node.name
         || (node.call && node.call.name)
-        || (node.tool && node.tool.name);
+        || (node.tool && node.tool.name)
+        || (root && root.name);
       if (name === 'gate_ask') {
-        const g = gateFromArgs(node.argsRaw !== undefined ? node.argsRaw : node);
+        const src = node.argsRaw !== undefined ? node.argsRaw
+          : (root && root.argsRaw !== undefined) ? root.argsRaw
+            : node;
+        const g = gateFromArgs(src);
         if (g) return g;
       }
-      for (const key of ['call', 'block', 'blocks', 'content', 'result', 'output', 'children', 'data']) {
+      for (const key of ['call', 'root', 'block', 'blocks', 'content', 'result', 'output', 'children', 'data', 'calls']) {
         const child = node[key];
         if (!child) continue;
         if (Array.isArray(child)) {
@@ -266,6 +286,26 @@ window.__ModuleLoader__.load({
         if (r) return r;
       }
       return null;
+    }
+
+    /**
+     * ⭐【0.9.0】把 useChat 的两种快照形状统一成节点数组：
+     *   · 旧版（≤ 0.2.x）：state.legacy.nodes（数组）
+     *   · 新版（0.4.x）：state.nodes 是 Map，state.order 是有序 key 数组
+     */
+    function chatNodesArray(legacyNodes, nodesMap, order) {
+      if (Array.isArray(legacyNodes) && legacyNodes.length) return legacyNodes;
+      if (!nodesMap || typeof nodesMap.get !== 'function') return [];
+      const out = [];
+      if (Array.isArray(order) && order.length) {
+        for (const k of order) {
+          const n = nodesMap.get(k);
+          if (n) out.push(n);
+        }
+      } else if (typeof nodesMap.forEach === 'function') {
+        nodesMap.forEach((n) => out.push(n));
+      }
+      return out;
     }
 
     /**
@@ -532,19 +572,29 @@ window.__ModuleLoader__.load({
     // 探针：挂在会话页头，零尺寸；每轮结束解析一次
     // ------------------------------------------------------------------
     function GateProbe(props) {
-      const { sessionId, useChat, useSessionStatus, onGate, t } = props;
-      const running = useSessionStatus((state) => {
-        if (!state || typeof state.get !== 'function') return false;
+      const { sessionId, useChat, useSessionStatus, useSession, onGate, t } = props;
+      // ⭐【0.9.0】running 判定兼容两版：
+      //   旧版（0.2.x）useSessionStatus 的 snapshot.get(sessionId).running；
+      //   新版（0.4.x）sessionStatus 里没有 running，改用 useSession(s => s.running)。
+      const runningStatus = useSessionStatus((state) => {
+        if (!state || typeof state.get !== 'function') return undefined;
         const st = state.get(sessionId);
-        return !!(st && st.running === true);
+        return (st && typeof st.running === 'boolean') ? st.running : undefined;
       });
+      const runningSession = typeof useSession === 'function'
+        ? useSession((s) => (s && typeof s.running === 'boolean' ? s.running : undefined))
+        : undefined;
+      const running = runningStatus === true || runningSession === true;
       // 【引用稳定】selector 返回数组本身（或同一个 EMPTY 常量），不要返回新对象，
       // 否则 useSyncExternalStore 会认为快照一直在变。
-      const EMPTY = [];
-      const nodes = useChat((state) => {
+      const EMPTY_NODES = [];
+      const legacyNodes = useChat((state) => {
         const legacy = state && state.legacy ? state.legacy : null;
-        return legacy && Array.isArray(legacy.nodes) ? legacy.nodes : EMPTY;
+        return legacy && Array.isArray(legacy.nodes) ? legacy.nodes : EMPTY_NODES;
       });
+      // ⭐【0.9.0】DSH 0.4.x 的 useChat snapshot：nodes 是 Map，order 是有序 key 数组
+      const chatNodesMap = useChat((state) => (state && state.nodes && typeof state.nodes.get === 'function' ? state.nodes : null));
+      const chatOrder = useChat((state) => (state && Array.isArray(state.order) ? state.order : null));
 
       // ⭐【0.7.4】解析失败时做有限重试：工具节点/正文可能比 running=false 晚一拍落盘，
       //   之前一次解析不到就放弃，表现为“右边弹出空白面板”。
@@ -567,12 +617,16 @@ window.__ModuleLoader__.load({
           return undefined;
         }
         if (running) { retryRef.current = 0; return undefined; }   // 流式输出中不解析
+        // ⭐【0.9.0】统一两代快照的节点：旧版 legacy.nodes，新版 nodes Map + order
+        const nodes = chatNodesArray(legacyNodes, chatNodesMap, chatOrder);
         if (!nodes || !nodes.length) return undefined;
         // ⭐【0.8.7】只看本轮（最后一轮用户消息之后），否则本轮没调工具时会回退到上一轮的 gate
         const turnNodes = lastTurnNodes(nodes);
         if (!turnNodes.length) return undefined;
         // 1) 主路径：工具调用 gate_ask 的参数（含嵌套 / 变体字段）
-        let gate = parseToolGate(turnNodes);
+        // ⭐【0.9.0】解析失败/结构异常不能抛到 React：否则可能带崩会话页头的渲染
+        let gate = null;
+        try { gate = parseToolGate(turnNodes); } catch (e) { gate = null; }
         // 2) 兼容路径：正文里的文本标记块
         if (!gate) {
           let text = '';
@@ -585,7 +639,7 @@ window.__ModuleLoader__.load({
               .join('\n');
             if (text) break;
           }
-          gate = extractGate(text);
+          try { gate = extractGate(text); } catch (e) { gate = null; }
         }
         if (!gate) {
           retryRef.current += 1;
@@ -612,7 +666,7 @@ window.__ModuleLoader__.load({
           onGate();
         }
         return undefined;
-      }, [running, nodes, sessionId, parseTick]);
+      }, [running, legacyNodes, chatNodesMap, chatOrder, sessionId, parseTick]);
 
       return null;                                  // 零尺寸
     }
@@ -1626,10 +1680,12 @@ window.__ModuleLoader__.load({
           if (changed !== 'same') { /* store 已更新，打开交给页头按钮或自动探针 */ }
         } catch (e) { /* 解析失败不影响卡片显示 */ }
       }, [block, sessionId]);
-      return h('div', { className: 'wg-tv', 'data-pending': pending > 0 ? 'true' : 'false' },
-        h('span', { className: 'wg-tv-ico' }, '\uD83D\uDCCB'),
-        h('span', { className: 'wg-tv-text' }, t.toolview),
-        h('button', { className: 'wg-tv-btn', onClick: () => { if (typeof open === 'function') open(); } }, t.open));
+      try {
+        return h('div', { className: 'wg-tv', 'data-pending': pending > 0 ? 'true' : 'false' },
+          h('span', { className: 'wg-tv-ico' }, '\uD83D\uDCCB'),
+          h('span', { className: 'wg-tv-text' }, t.toolview),
+          h('button', { className: 'wg-tv-btn', onClick: () => { if (typeof open === 'function') open(); } }, t.open));
+      } catch (e) { return null; }   // ⭐0.9.0 渲染异常不能带崩聊天流
     }
 
     // ------------------------------------------------------------------
@@ -1645,16 +1701,18 @@ window.__ModuleLoader__.load({
       );
       const pending = pendingCount(row, sessionId);
       const submitted = !!(row && row.submittedKey && row.submittedKey === row.key);
-      return h('button', {
-        className: 'wg-launch',
-        'data-pending': pending > 0 ? 'true' : 'false',
-        title: t.launchedTip,
-        onClick: () => { if (typeof open === 'function') open(); },
-      },
-        h('span', { className: 'wg-launch-ico' }, '\uD83D\uDCCB'),
-        h('span', null, t.launcher),
-        pending > 0 ? h('span', { className: 'wg-launch-badge' }, String(pending)) : null,
-        pending === 0 && submitted ? h('span', { className: 'wg-launch-done' }, '\u2713') : null);
+      try {
+        return h('button', {
+          className: 'wg-launch',
+          'data-pending': pending > 0 ? 'true' : 'false',
+          title: t.launchedTip,
+          onClick: () => { if (typeof open === 'function') open(); },
+        },
+          h('span', { className: 'wg-launch-ico' }, '\uD83D\uDCCB'),
+          h('span', null, t.launcher),
+          pending > 0 ? h('span', { className: 'wg-launch-badge' }, String(pending)) : null,
+          pending === 0 && submitted ? h('span', { className: 'wg-launch-done' }, '\u2713') : null);
+      } catch (e) { return null; }   // ⭐0.9.0 渲染异常不能带崩会话页头
     }
 
 
@@ -2206,7 +2264,7 @@ window.__ModuleLoader__.load({
 
     // 【调试出口】只读，供本地测试校验解析与回传格式
     try {
-      window.__GATE_DEBUG__ = { extractGate, parseToolGate, normalizeGate, buildReturn, buildPromptContent, fmtBytes, setGate, applyIncoming, getGate, markSubmitted, cancelGate, sendToSession, makeT, gates, isHandled, addHandled, isOpened, markOpened, lastTurnNodes, markTouched, pendingCount };
+      window.__GATE_DEBUG__ = { extractGate, parseToolGate, normalizeGate, buildReturn, buildPromptContent, fmtBytes, setGate, applyIncoming, getGate, markSubmitted, cancelGate, sendToSession, makeT, gates, isHandled, addHandled, isOpened, markOpened, lastTurnNodes, markTouched, pendingCount, chatNodesArray };
     } catch (e) { /* 没有 window 也不影响插件 */ }
 
     return { inject, apply };

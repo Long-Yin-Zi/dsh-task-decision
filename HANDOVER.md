@@ -19,7 +19,7 @@
 | 项 | 值 |
 |---|---|
 | 包名 | `dsh-task-decision` |
-| 版本 | `0.8.8` |
+| 版本 | `0.9.0` |
 | 仓库 | https://github.com/Long-Yin-Zi/dsh-task-decision |
 | 许可证 | MIT |
 | 插件市场 | PR #11976（CI 已通过，等待维护者合并） |
@@ -30,7 +30,7 @@
 ## 2. 当前快照（接手时请核对）
 
 ```
-package.json  version = 0.8.8
+package.json  version = 0.9.0
 package.json  dsh.bundle.patch = ./cordis.patch.yml   ← 市场 gate 硬性校验项
 package.json  dsh.client.inject = [ui-conversation, ui-sidebar-right, ui-session, dsh-api-remotes]
 client.js     约 1990 行（含内联 zh/en 字典与 CSS）
@@ -217,7 +217,7 @@ JSON.parse(localStorage.getItem('dsh-task-decision:opened:<sessionId>') || '[]')
 | 事项 | 说明 |
 |---|---|
 | 客户端插件加载 | 插件由浏览器端 `window.__DSH_BOOT__` manifest 加载，**与容器无关**；只要 `dsh web` 正常生成 manifest 即可 |
-| 已验证环境 | 仅 **0.2.1-rc 系列桌面端**验证过；容器化 `dsh web` 属未验证场景，装完后先做第 9 节的验收 |
+| 已验证环境 | **0.4.0-rc.2 桌面端**（0.2.x 旧版仍兼容：探针对两代 useChat 快照都做了适配）；容器化 `dsh web` 属未验证场景，装完后先做第 13 节验收 |
 | 宿主版本 | `dsh.client.inject` 里列了 `@deepseek-ai/dsh-api-remotes` 等包，DSH 版本过旧（没有这些客户端包）会导致插件加载失败 |
 | 语音 | 需要宿主启用语音转写插件（`speech-to-text` 一类）；容器里通常没有麦克风设备，**录音发生在浏览器端**，容器只负责接收 base64 转写 |
 | 浏览器安全上下文 | 麦克风要求 `https://` 或 `localhost`；用 IP 直连 http 时语音会失败 |
@@ -287,6 +287,7 @@ JSON.parse(localStorage.getItem('dsh-task-decision:opened:<sessionId>') || '[]')
 | 0.8.7 | 只解析本轮节点；选过即视为处理过；提示词加硬规则 |
 | 0.8.8 | 每轮只登记一次 + handled 短路（修旧拍板写回） |
 | 0.8.9 | 会话隔离加固（gateKey 混 sessionId、切会话 60ms 守卫、sid 校验）；待办工具卡黄色；pendingCount 统一 |
+| 0.9.0 | 适配 DSH 0.4.0-rc.2：探针读新快照（nodes Map + order，tool-call 的 name/argsRaw 在 data.root）；running 用 useSession；渲染/解析加 try/catch 防带崩 |
 
 ---
 

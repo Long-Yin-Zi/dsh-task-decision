@@ -141,7 +141,7 @@ q2（推进节奏）: 选 a「做完一项再汇报」
 
 | 项 | 说明 |
 |---|---|
-| DSH 目标版本 | 在 **0.2.1-rc.2（nightly）桌面端**验证 |
+| DSH 目标版本 | 在 **0.4.0-rc.2 桌面端**验证；0.2.x 旧版仍兼容（探针对两代 useChat 快照都做了适配） |
 | 客户端载体 | **仅桌面端验证**；浏览器单独部署的 `dsh web` 未测试，是否可用未知 |
 | `dsh.client.platform` | 必须是 `"web"`：DSH 客户端加载器的硬性校验，桌面端同样满足（不代表网页端可用） |
 | 平台 | Windows / macOS / Linux（纯 JS，无原生依赖） |
@@ -155,9 +155,9 @@ q2（推进节奏）: 选 a「做完一项再汇报」
 
 | 版本 | 内容 |
 |---|---|
+| 0.9.0 | 适配 DSH 0.4.0-rc.2：① 探针改用新版 useChat 快照（state.nodes Map + state.order），tool-call 的 name/argsRaw 在 node.data.root 里也能解析，旧版 legacy.nodes 回退保留；② running 判定兼容 useSession(s.running) 与旧版 useSessionStatus；③ 探针解析、页头按钮、工具卡片渲染全部加 try/catch 保护，新版结构变化不会带崩界面 |
 | 0.8.8 | 修「答完新拍板又冒出旧拍板」的真因：① 探针每轮只登记一次（registeredKeys），store 被新轮替换后旧轮不会被再次写回、也不会被当成“新一轮已到达”排队；② setGate 对已提交/已取消的 key 直接返回 same、不写 store |
 | 0.8.9 | ① 修会话串拍板：gateKey 混入 sessionId（切会话重置本地选择/备注）、探针切会话加 60ms 守卫、setGate 拒绝空 sessionId、row 带 sid 校验；② 有待办时整张工具卡片变黄色（data-pending），与页头「拍板」按钮一致；③ 待办数统一为 pendingCount（主轮未处理→主轮题数，已处理→排队轮题数） |
-| 0.8.8 | 修「答完新拍板又冒出旧拍板」的真因：① 探针每轮只登记一次（registeredKeys），store 被新轮替换后旧轮不会被再次写回、也不会被当成“新一轮已到达”排队；② setGate 对已提交/已取消的 key 直接返回 same、不写 store |
 | 0.8.6 | 修「有拍板却不弹」：自动打开不再依赖 running 从 true→false（探针可能在本轮跑完后才挂载，armed 永不置位）；改成按 gate key 持久化「已弹过」，新的一轮照常弹，切会话/刷新不重复弹 |
 | 0.8.5 | 修「切换会话 / 刷新页面后拍板反复弹出」：① localStorage 记住已提交/已取消的轮次 key；② 只有「刚跑完这一轮」才自动展开面板，切会话、刷新不弹；③ 聊天里的历史工具卡只写 store、不自动打开 |
 | 0.8.4 | ① 修「切到新一轮」提示常年常驻：0 题的旧轮不算未完成、不排队，直接覆盖；② 转写中图标改为方形外框 + 内部小环自转，与 DSH 停止按钮形态一致，动画更平滑 |
